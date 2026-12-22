@@ -1,0 +1,116 @@
+/// The board's three sounds. It had no sound chip: Alcorn found the tones already on the board, in
+/// the counter that numbers the scan lines, and gated them to the speaker.
+namespace pong
+
+pub const SAMPLE_RATE: f32 = 48000.0
+/// Scan lines a second. Divided by 32 it is the paddle's tone, by 64 the wall's and the point's.
+pub const LINE_HZ: f32 = 15734.0
+/// Room for the speaker and the box around it to stop ringing.
+priv const TAIL_S: f32 = 0.35
+
+pub extern service Speaker {
+    fn open() -> u64 = "pong_speaker_open"
+    fn load(cue: u64, samples: [f32]) -> u64 = "pong_speaker_load"
+    fn play(cue: u64) -> u64 = "pong_speaker_play"
+}
+
+pub fn Cue.slot(c: Cue) -> u64 { match c { .Paddle => 0, .Wall => 1, .Point => 2 } }
+
+/// The tone and how long the board holds it: one field for a bounce, a 555 timer's 242 ms for a point.
+pub fn Cue.gate(c: Cue) -> (f32, f32) {
+    match c {
+        .Paddle => (LINE_HZ / 32.0, 1.0 / FIELD_HZ)
+        .Wall => (LINE_HZ / 64.0, 1.0 / FIELD_HZ)
+        .Point => (LINE_HZ / 64.0, 0.242)
+    }
+}
+
+/// A two-pole filter section, coefficients after Bristow-Johnson.
+@derive(Copy)
+struct Biquad { b0: f32, b1: f32, b2: f32, a1: f32, a2: f32, x1: f32 = 0.0, x2: f32 = 0.0, y1: f32 = 0.0, y2: f32 = 0.0 }
+
+@derive(Copy, Eq) enum Shape { Low, High, Peak(f32) }
+
+priv fn Biquad.new(shape: Shape, hz: f32, q: f32) -> Biquad {
+    let (sin, cos) = std.f32.sin_cos(std.f32.TAU * hz / SAMPLE_RATE)
+    let alpha = sin / (2.0 * q)
+    let (b0, b1, b2, a0, a2): (f32, f32, f32, f32, f32) = match shape {
+        .Low => ((1.0 - cos) * 0.5, 1.0 - cos, (1.0 - cos) * 0.5, 1.0 + alpha, 1.0 - alpha)
+        .High => ((1.0 + cos) * 0.5, -(1.0 + cos), (1.0 + cos) * 0.5, 1.0 + alpha, 1.0 - alpha)
+        .Peak(db) => {
+            let a = std.f32.pow(10.0, db / 40.0)
+            (1.0 + alpha * a, -2.0 * cos, 1.0 - alpha * a, 1.0 + alpha / a, 1.0 - alpha / a)
+        }
+    }
+    Biquad { b0: b0 / a0, b1: b1 / a0, b2: b2 / a0, a1: -2.0 * cos / a0, a2: a2 / a0 }
+}
+
+priv fn Biquad.run(mut f: Biquad, x: f32) -> f32 {
+    let y = f.b0 * x + f.b1 * f.x1 + f.b2 * f.x2 - f.a1 * f.y1 - f.a2 * f.y2
+    f.x2 = f.x1
+    f.x1 = x
+    f.y2 = f.y1
+    f.y1 = y
+    y
+}
+
+/// Smooths a square wave's edge over the samples beside it, so that it does not alias.
+priv fn blep(phase: f32, step: f32) -> f32 {
+    if phase < step {
+        let t = phase / step
+        2.0 * t - t * t - 1.0
+    } else if phase > 1.0 - step {
+        let t = (phase - 1.0) / step
+        t * t + 2.0 * t + 1.0
+    } else { 0.0 }
+}
+
+/// `cue` as it leaves the cabinet: the gated square wave through the set's three-inch paper speaker,
+/// its wooden box, and a little of the room.
+pub fn render(cue: Cue) -> Vec<f32> {
+    let (hz, gate_s) = cue.gate()
+    let gate = gate_s * SAMPLE_RATE
+    let step = hz / SAMPLE_RATE
+    let speaker = [
+        Biquad.new(.High, 190.0, 0.8), Biquad.new(.Peak(5.0), 330.0, 1.6), Biquad.new(.Peak(4.0), 1450.0, 1.4),
+        Biquad.new(.Peak(-5.0), 2300.0, 2.0), Biquad.new(.Low, 4300.0, 0.75),
+    ]
+    let dry: Vec<f32> = []
+    let phase: f32 = 0.0
+    for i in 0..(gate + TAIL_S * SAMPLE_RATE).to_u64() {
+        // The gate opens and closes in a quarter of a millisecond, as the set's amplifier does.
+        let t = i.to_f32()
+        let open = std.f32.clamp(t / 12.0, 0.0, 1.0) * std.f32.clamp((gate - t) / 12.0, 0.0, 1.0)
+        let half = std.f32.fract(phase + 0.5)
+        let square = (if phase < 0.5 { 1.0 } else { -1.0 }) + blep(phase, step) - blep(half, step)
+        phase = std.f32.fract(phase + step)
+        let y = square * open * 0.5
+        for j in 0..5u64 { y = speaker[j].run(y) }
+        dry.push(std.f32.tanh(y * 1.3) * 0.62)
+    }
+    room(dry)
+}
+
+/// Echoes off the inside of the box, then the bar's soft furnishings, duller with each trip.
+priv fn room(dry: Vec<f32>) -> Vec<f32> {
+    let box_taps: [(u64, f32); 4] = [(41, 0.34), (67, -0.22), (103, 0.17), (149, -0.11)]
+    let loops: [u64; 4] = [1423, 1741, 2069, 2399]
+    let out: Vec<f32> = []
+    let tails: [Vec<f32>; 4] = [[], [], [], []]
+    let dull: [f32; 4] = [0.0, 0.0, 0.0, 0.0]
+    for i in 0..dry.len() {
+        let y = dry[i]
+        for tap in box_taps { if i >= tap.0 { y += dry[i - tap.0] * tap.1 } }
+        let wet: f32 = 0.0
+        for k in 0..4u64 {
+            let back = if i >= loops[k] { tails[k][i - loops[k]] } else { 0.0 }
+            dull[k] += (back - dull[k]) * 0.34
+            tails[k].push(y + dull[k] * 0.58)
+            wet += back
+        }
+        let last = dry.len() - i
+        let fade = std.f32.min(last.to_f32() / 2400.0, 1.0)
+        out.push((y + wet * 0.045) * fade * 0.55)
+    }
+    out
+}

@@ -1,0 +1,18 @@
+/// Pong against the machine, on the machine.
+Package {
+    name: "pong"
+    version: "0.2.0"
+    src: "src"
+    entry: "pong.main"
+    deps: [
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+    ]
+    ffi: Ffi {
+        symbols: ["pong_*"]
+        macos: Link {
+            c_sources: ["native/stage.m", "native/speaker.m"]
+            c_flags: ["-std=c23", "-fobjc-arc"]
+            frameworks: ["AppKit", "Metal", "QuartzCore", "ImageIO", "CoreGraphics", "AVFoundation", "AudioToolbox", "CoreAudio"]
+        }
+    }
+}

@@ -1,0 +1,71 @@
+/// The native stage: `native/stage.m` draws the television and its cabinet with Metal.
+namespace pong
+
+/// How the machine looks this frame. Matches `Look` in `native/stage.m`.
+@repr(C) @derive(Copy)
+pub struct Look {
+    /// The picture's left, bottom, width and height on the front of the cabinet, in inches.
+    pub frame: [f32; 4]
+    pub size: [f32; 2]
+    pub seconds: f32
+    pub dt: f32
+    pub knob: [f32; 2] = [0.0, 0.0]
+    pub warm: f32 = 1.0
+    pub count: u32 = 0
+    pub tick: u32 = 0
+    pub lamps: f32 = 0.0
+    /// How many times faster than life blood ages.
+    pub age: f32 = 1.0
+}
+
+pub extern service Stage {
+    fn open() -> u64 = "pong_stage_open"
+    fn draw(host: u64, look: [Look], lit: [Lit], drops: [Drop]) -> u64 = "pong_stage_draw"
+    /// Shows (1) or hides (0) the pointer.
+    fn pointer(show: u64) -> u64 = "pong_stage_pointer"
+}
+
+/// The television set, and how long it has been on.
+@derive(Copy)
+pub struct Set {
+    pub seconds: f32 = 0.0
+    pub dt: f32 = 0.0
+    pub last_ns: u64 = 0
+}
+
+/// The tube takes this long to warm up.
+priv const WARM_S: f32 = 2.2
+
+/// Moves the set on to `now_ns` and returns the seconds that took.
+pub fn Set.tick(mut s: Set, now_ns: u64) -> f32 {
+    s.dt = if s.last_ns == 0 { 0.0 } else { (now_ns.saturating_sub(s.last_ns).to_f64() / 1_000_000_000.0).to_f32() }
+    s.last_ns = now_ns
+    s.seconds += s.dt
+    s.dt
+}
+
+pub fn Set.look(s: Set, g: Game, size: [f32; 2]) -> Look {
+    Look {
+        frame: frame(size[0], size[1]), size, seconds: s.seconds, dt: s.dt
+        warm: std.f32.smoothstep(0.35, WARM_S, s.seconds)
+        knob: [knob_angle(g.paddle[0]), knob_angle(g.paddle[1])]
+    }
+}
+
+/// What must stay in the picture: the nameplate down to the control panel.
+priv const LEFT: f32 = -9.4
+priv const BOTTOM_IN: f32 = -10.78
+priv const WIDE: f32 = 18.8
+priv const TALL: f32 = 20.05
+
+/// The view of the cabinet that fills `w` by `h` pixels without cropping what matters.
+pub fn frame(w: f32, h: f32) -> [f32; 4] {
+    let inch = std.f32.max(WIDE / w, TALL / h)
+    [LEFT + WIDE * 0.5 - w * inch * 0.5, BOTTOM_IN + TALL * 0.5 - h * inch * 0.5, w * inch, h * inch]
+}
+
+/// The scan line behind height `y` on the front of the cabinet, seen through the glass.
+pub fn line_at(y: f32) -> f32 { 139.0 - (1.2 + (y - 1.2) * 1.0445 + 0.35) / 0.034 }
+
+/// Each knob turns three quarters of the way round, top of the picture to bottom.
+pub fn knob_angle(top: f32) -> f32 { (top - TOP - GAP) / (BOTTOM - TOP - 2.0 * GAP - PADDLE_H) * 4.712 - 2.356 }

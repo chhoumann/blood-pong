@@ -1,0 +1,94 @@
+/// The raw events a real window delivers, and what they do to the knobs.
+namespace pong
+
+priv const VIEW: [f32; 4] = [-9.4, -10.9, 18.8, 20.4]
+priv const POINTS: f32 = 1000.0
+
+priv fn send(mut h: Hands, mut g: Game, kind: u32, a: i32, b: i32 = 0, mods: u32 = 0) {
+    h.on_event(mut g, ui.engine.HostEvent { kind, mods, a, b, t_ns: 0 }, VIEW, POINTS)
+}
+
+priv fn point(mut h: Hands, mut g: Game, x: f32, y: f32) {
+    send(mut h, mut g, ui.engine.EV_MOVE, (x * 16.0).to_i32(), (y * 16.0).to_i32())
+}
+
+priv fn hold(mut h: Hands, mut g: Game, seconds: f32) {
+    let machines = [Machine {}, Machine {}]
+    for _i in 0..(seconds * 120.0).to_u64() { h.turn(mut g, mut machines, 1.0 / 120.0) }
+}
+
+priv fn started() -> (Hands, Game) {
+    let h = Hands {}
+    let g = Game {}
+    send(mut h, mut g, ui.engine.EV_KEY, 32)
+    (h, g)
+}
+
+test "Space starts, pauses and resumes, and holding it does not flicker" {
+    let (h, g) = started()
+    assert g.phase == .Playing
+    send(mut h, mut g, ui.engine.EV_KEY, 32, 0, ui.engine.MOD_REPEAT)
+    assert g.phase == .Playing
+    send(mut h, mut g, ui.engine.EV_KEY, 32)
+    assert g.phase == .Paused
+    send(mut h, mut g, ui.engine.EV_KEY, 32)
+    assert g.phase == .Playing
+}
+
+test "W arrives as text, turns knob 1 and leaves knob 2 to the machine" {
+    let (h, g) = started()
+    let before = g.paddle[0]
+    send(mut h, mut g, ui.engine.EV_TEXT, 0, 'w')
+    assert h.hand == [.Keys, .Machine]
+    hold(mut h, mut g, 0.2)
+    assert g.paddle[0] < before - 10.0
+    send(mut h, mut g, ui.engine.EV_KEY_UP, 'w')
+    hold(mut h, mut g, 0.2)
+    let rest = g.paddle[0]
+    hold(mut h, mut g, 0.2)
+    assert g.paddle[0] == rest
+}
+
+test "a tap nudges a paddle and a hold sweeps it" {
+    let (h, g) = started()
+    let before = g.paddle[1]
+    send(mut h, mut g, ui.engine.EV_KEY, 0xF701)
+    hold(mut h, mut g, 0.04)
+    send(mut h, mut g, ui.engine.EV_KEY_UP, 0xF701)
+    hold(mut h, mut g, 0.2)
+    let tap = g.paddle[1] - before
+    assert tap > 0.5 && tap < 6.0
+    send(mut h, mut g, ui.engine.EV_KEY, 0xF700)
+    hold(mut h, mut g, 1.2)
+    assert g.paddle[1] == TOP + GAP
+}
+
+test "the paddle sits under the pointer" {
+    let (h, g) = started()
+    point(mut h, mut g, 500.0, 300.0)
+    point(mut h, mut g, 500.0, 340.0)
+    point(mut h, mut g, 500.0, 420.0)
+    assert h.hand == [.Mouse, .Machine]
+    hold(mut h, mut g, 0.5)
+    let want = line_at(VIEW[1] + VIEW[3] * (1.0 - 420.0 / POINTS))
+    assert (g.paddle[0] + PADDLE_H * 0.5 - want).abs() < 0.5
+}
+
+test "a bumped mouse takes no knob, and the mouse joins the hand already playing" {
+    let (h, g) = started()
+    point(mut h, mut g, 500.0, 400.0)
+    point(mut h, mut g, 503.0, 402.0)
+    assert h.hand == [.Machine, .Machine]
+    send(mut h, mut g, ui.engine.EV_KEY, 0xF700)
+    point(mut h, mut g, 500.0, 460.0)
+    point(mut h, mut g, 500.0, 520.0)
+    assert h.hand == [.Machine, .Mouse]
+}
+
+test "leaving the window pauses and lets go of the keys" {
+    let (h, g) = started()
+    send(mut h, mut g, ui.engine.EV_KEY, 0xF700)
+    send(mut h, mut g, ui.engine.EV_BLUR, 0)
+    assert g.phase == .Paused
+    assert h.up == [false, false]
+}

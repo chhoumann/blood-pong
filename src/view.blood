@@ -1,0 +1,16 @@
+/// The window holds one thing: the picture the stage renders.
+namespace pong
+
+/// The texture slot the stage draws into.
+priv const SLOT: ui.ExternalSlot = ui.ExternalSlot { raw: 1 }
+
+/// Claims the slot with one black pixel: Blood draws only slots it has seen bound.
+pub fn claim(mut sh: ui.Window) -> bool needs { ui.WindowHost } {
+    let black: [u8; 4] = [0, 0, 0, 255]
+    sh.upload_external(SLOT, black, 1, 1, .Rgba8)
+}
+
+pub fn draw(_g: Game, mut v: ui.View<()>) {
+    let size = ui.Size { w: v.width(), h: v.height() }
+    v.image("picture", size, ui.ImageId.external(SLOT))
+}

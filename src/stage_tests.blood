@@ -1,0 +1,23 @@
+namespace pong
+
+test "the machine's face is never cropped, whatever the window's shape" {
+    for size in [[2480.0f32, 1944.0f32], [7680.0f32, 3240.0f32], [800.0f32, 2000.0f32], [600.0f32, 600.0f32]] {
+        let f = frame(size[0], size[1])
+        assert f[0] <= LEFT + 0.001 && f[0] + f[2] >= LEFT + WIDE - 0.001
+        assert f[1] <= BOTTOM_IN + 0.001 && f[1] + f[3] >= BOTTOM_IN + TALL - 0.001
+        assert (f[2] / f[3] - size[0] / size[1]).abs() < 0.001
+    }
+}
+
+test "a knob turns three quarters of the way round, end to end" {
+    let turn = knob_angle(paddle_clamp(999.0)) - knob_angle(paddle_clamp(-999.0))
+    assert (turn - 4.712).abs() < 0.001
+}
+
+test "the tube warms up once and stays warm" {
+    let s = Set {}
+    let _ = s.tick(1_000_000_000)
+    assert s.look(Game {}, [100.0, 100.0]).warm == 0.0
+    let _ = s.tick(4_000_000_000)
+    assert s.look(Game {}, [100.0, 100.0]).warm == 1.0
+}

@@ -1,0 +1,174 @@
+/// Two machines play each other for the camera. The match runs in fixed steps, so a seed always plays
+/// out the same way whatever is filmed and at whatever speed.
+namespace pong.film
+
+pub extern service Rig {
+    fn arg(i: u64) -> f64 = "pong_film_arg"
+    fn shots() -> u64 = "pong_film_shots"
+    fn shot(i: u64, field: u64) -> f64 = "pong_film_shot"
+    fn log(line: [u8]) -> u64 = "pong_film_log"
+    fn ready() -> u64 = "pong_film_ready"
+    fn keep() -> u64 = "pong_film_keep"
+    fn wrap() -> u64 = "pong_film_wrap"
+    /// Sets the room lights, 0 to 1.
+    fn lamps(level: f64) -> u64 = "pong_film_lamps"
+    fn wav(cue: u64, samples: [f32]) -> u64 = "pong_film_wav"
+}
+
+priv const STEP: f32 = 1.0 / 480.0
+
+priv struct Match {
+    g: pong.Game
+    hands: pong.Hands
+    machines: [pong.Machine; 2]
+    steps: u64 = 0
+}
+
+priv fn begin(seed: u32) -> Match {
+    let m = Match { g: pong.Game {}, hands: pong.Hands {}, machines: [pong.Machine { seed: seed * 77 + 5 }, pong.Machine { seed: seed * 991 + 3 }] }
+    m.g.start()
+    m
+}
+
+priv fn Match.step(mut m: Match) {
+    m.hands.turn(mut m.g, mut m.machines, STEP)
+    m.g.advance(STEP)
+    m.steps += 1
+}
+
+priv fn say(line: str) needs { Rig } { let _ = Rig.log(std.bytes.of_str(line).view_of()) }
+
+pub fn main() -> u8 { provide { ui.WindowHost, pong.Stage, Rig } { run() } }
+
+priv fn run() -> u8 needs { ui.WindowHost, pong.Stage, Rig } {
+    match Rig.arg(0).to_u64() {
+        0 => scout()
+        1 => notes(Rig.arg(1).to_u32())
+        _ => return shoot(Rig.arg(1).to_u32())
+    }
+    0
+}
+
+/// Plays many matches and notes the close ones that end on a long rally.
+priv fn scout() needs { Rig } {
+    for seed in 1..=Rig.arg(3).to_u32() {
+        let m = begin(seed)
+        let last: u32 = 0
+        let turns: u32 = 0
+        let ahead: u64 = 2
+        while m.g.phase is .Playing && m.steps < 480 * 420 {
+            m.step()
+            if m.g.hits > 0 { last = m.g.hits }
+            let s = m.g.score
+            if s[0] != s[1] {
+                let now: u64 = if s[0] > s[1] { 0 } else { 1 }
+                if ahead != now { turns += 1; ahead = now }
+            }
+        }
+        if m.g.score[0] + m.g.score[1] == 21 && last >= 14 { say("seed $seed  ${m.g.score[0]}-${m.g.score[1]}  ${m.steps / 480}s  last rally $last  lead changes $turns") }
+    }
+}
+
+/// Every sound and score of one match, by the second.
+priv fn notes(seed: u32) needs { Rig } {
+    let m = begin(seed)
+    let after: u64 = 0
+    while after < 480 * 12 {
+        let before = m.g
+        m.step()
+        let t = m.steps.to_f32() / 480.0
+        if m.g.cue is .Some(cue) {
+            let side = if m.g.ball_x < pong.NET_X { "L" } else { "R" }
+            say("$t $cue $side ${m.g.score[0]}-${m.g.score[1]} hits ${m.g.hits} y ${m.g.ball_y}")
+            m.g.cue = .None
+        }
+        if before.phase is .Playing && !(m.g.phase is .Playing) { say("$t END . ${m.g.score[0]}-${m.g.score[1]} hits 0 y 0") }
+        if !(m.g.phase is .Playing) { after += 1 }
+    }
+    for cue in [pong.Cue.Paddle, pong.Cue.Wall, pong.Cue.Point] { let _ = Rig.wav(cue.slot(), pong.render(cue).view_of()) }
+}
+
+/// Films the shot list from one camera that never moves.
+priv fn shoot(seed: u32) -> u8 needs { ui.WindowHost, pong.Stage, Rig } {
+    let sh = ui.Window.open(64.0, 64.0, "Pong", .Dark, .Headless {})
+    if !sh.is_open() || pong.Stage.open() == 0 { return 2 }
+    defer sh.close()
+    let _ = Rig.ready()
+    let px = Rig.arg(2).to_f32() * 2.0
+    let m = begin(seed)
+    let set = pong.Set {}
+    let wounds = pong.Wounds.new()
+    let lit: Vec<pong.Lit> = []
+    let now: u64 = 1_000_000_000
+    let _ = set.tick(now)
+    for i in 0..Rig.shots() {
+        // Off camera, the match and the blood go on, drawn as small as can be.
+        while m.steps.to_f64() / 480.0 < Rig.shot(i, 0) {
+            let _ = frame(mut m, mut set, mut wounds, mut lit, mut now, i, 120.0, sh.host_handle())
+        }
+        let frames = (Rig.shot(i, 1) * 60.0 + 0.5).to_u64()
+        for f in 0..frames {
+            let t = f.to_f64() / std.num.max(frames - 1, 1).to_f64()
+            let _ = Rig.lamps(Rig.shot(i, 5) + (Rig.shot(i, 6) - Rig.shot(i, 5)) * t)
+            if !frame(mut m, mut set, mut wounds, mut lit, mut now, i, px, sh.host_handle()) || Rig.keep() == 0 { return 3 }
+        }
+    }
+    if Rig.wrap() == 1 { 0 } else { 4 }
+}
+
+/// Moves everything on by a sixtieth of a second and draws it.
+priv fn frame(mut m: Match, mut set: pong.Set, mut wounds: pong.Wounds, mut lit: Vec<pong.Lit>, mut now: u64, shot: u64, px: f32, host: u64) -> bool needs { pong.Stage, Rig } {
+    now += 16_666_667
+    wounds.flow(set.tick(now))
+    for _i in 0..8 {
+        let before = m.g
+        m.step()
+        wounds.suffer(before, m.g)
+        m.g.cue = .None
+    }
+    let card = Rig.shot(shot, 7).to_u64()
+    if card == 0 { pong.picture(m.g, true, mut lit) } else { title(card, mut lit) }
+    let (x, y, tall) = (Rig.shot(shot, 2).to_f32(), Rig.shot(shot, 3).to_f32(), Rig.shot(shot, 4).to_f32())
+    let look = [pong.Look { frame: [x - tall * 0.5, y - tall * 0.5, tall, tall], size: [px, px], ..set.look(m.g, [px, px]) }]
+    pong.Stage.draw(host, look, lit.view_of(), wounds.drops.view_of()) == 1
+}
+
+/// Letters five wide and seven high, one row per number, the leftmost dot the highest bit.
+priv fn letter(c: u8) -> [u8; 7] {
+    match c {
+        'B' => [30, 17, 17, 30, 17, 17, 30], 'D' => [30, 17, 17, 17, 17, 17, 30], 'E' => [31, 16, 16, 30, 16, 16, 31]
+        'I' => [31, 4, 4, 4, 4, 4, 31], 'L' => [16, 16, 16, 16, 16, 16, 31], 'N' => [17, 25, 21, 19, 17, 17, 17]
+        'O' => [14, 17, 17, 17, 17, 17, 14], 'R' => [30, 17, 17, 30, 20, 18, 17], 'T' => [31, 4, 4, 4, 4, 4, 4]
+        'W' => [17, 17, 17, 21, 21, 27, 17], _ => [0, 0, 0, 0, 0, 0, 0]
+    }
+}
+
+/// Writes `text` centred on the net at line `y`, each dot `dot` lines square.
+priv fn write(mut lit: Vec<pong.Lit>, text: str, y: f32, dot: f32, level: f32) {
+    let wide = dot * 0.965
+    let x = pong.NET_X + 0.5 - (text.len() * 6 - 1).to_f32() * wide * 0.5
+    for i in 0..text.len() {
+        let rows = letter(text.byte(i))
+        for r in 0..7u64 {
+            // Dots side by side are one sweep of the beam.
+            let c: u64 = 0
+            while c < 5 {
+                let n: u64 = 0
+                while c + n < 5 && (rows[r] >> (4 - c - n).to_u8()) & 1 == 1 { n += 1 }
+                if n > 0 {
+                    let x0 = x + (i * 6 + c).to_f32() * wide
+                    lit.push(pong.Lit { x0, x1: x0 + n.to_f32() * wide, y0: y + r.to_f32() * dot, y1: y + (r + 1).to_f32() * dot, level })
+                }
+                c += n + 1
+            }
+        }
+    }
+}
+
+priv fn title(card: u64, mut lit: Vec<pong.Lit>) {
+    lit.clear()
+    if card >= 2 { write(mut lit, "WRITTEN IN", 84.0, 4.0, 0.8) }
+    if card >= 3 { write(mut lit, "BLOOD", 130.0, 8.0, 1.0) }
+    // A blank picture still sweeps the tube.
+    if lit.len() == 0 { lit.push(pong.Lit { x0: 0.0, x1: 0.0, y0: 0.0, y1: 0.0, level: 0.0 }) }
+}

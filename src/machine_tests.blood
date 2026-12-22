@@ -1,0 +1,25 @@
+namespace pong
+
+test "the machine knows where a ball will land, walls and all" {
+    for vel_y in [-3.0f32, -1.0f32, 2.0f32, 3.0f32] {
+        let g = Game { phase: .Playing, ball_x: 140.0, ball_y: 60.0, dir: 1.0, vel_y, paddle: [24.0, 24.0] }
+        let want = landing(g, 380.0)
+        while g.ball_x < 380.0 { g.advance(1.0 / 960.0) }
+        assert (g.ball_y + BALL * 0.5 - want).abs() < 1.0
+    }
+}
+
+test "it takes a moment to react, and never turns the knob faster than a hand could" {
+    let g = Game { phase: .Playing, ball_x: 300.0, ball_y: 220.0, dir: 1.0, vel_y: 0.0 }
+    let m = Machine {}
+    let start = g.paddle[1]
+    let moved_at: f32 = 0.0
+    for i in 1..=120u64 {
+        let top = m.turn(g, 1, 1.0 / 120.0)
+        assert (top - g.paddle[1]).abs() * 120.0 <= 211.0
+        g.paddle[1] = top
+        if moved_at == 0.0 && (top - start).abs() > 0.5 { moved_at = i.to_f32() / 120.0 }
+    }
+    assert moved_at > 0.15
+    assert g.paddle[1] > start + 40.0
+}

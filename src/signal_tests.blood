@@ -1,0 +1,50 @@
+namespace pong
+
+/// Reads the picture back at one clock and line.
+priv fn lit_at(lit: Vec<Lit>, x: f32, y: f32) -> bool {
+    for b in lit { if x >= b.x0 && x < b.x1 && y >= b.y0 && y < b.y1 { return true } }
+    false
+}
+
+/// Digit `n` as the seven places its segments cross: a, b, c, d, e, f, g.
+priv fn segments(n: u32) -> str {
+    let g = Game { phase: .Attract, score: [n, 0], ball_x: 80.0, ball_y: 240.0 }
+    let lit: Vec<Lit> = []
+    picture(g, false, mut lit)
+    let at: [(f32, f32); 7] = [(184.0, 33.0), (190.0, 40.0), (190.0, 56.0), (184.0, 62.0), (177.0, 56.0), (177.0, 40.0), (184.0, 46.0)]
+    let out = ""
+    for p in at { out.push(if lit_at(lit, p.0, p.1) { "#" } else { "." }) }
+    out
+}
+
+test "the 7448 draws a 6 with no top bar and a 9 with no bottom bar" {
+    let got = [segments(n) for n in 0..10u32]
+    assert got == ["######.", ".##....", "##.##.#", "####..#", ".##..##", "#.##.##", "..#####", "###....", "#######", "###..##"]
+}
+
+test "a leading zero stays dark until ten" {
+    let lit: Vec<Lit> = []
+    picture(Game { score: [9, 11] }, false, mut lit)
+    assert !lit_at(lit, 157.0, 40.0)
+    assert lit_at(lit, 349.0, 40.0)
+}
+
+test "the net is one clock wide, four lines on and four off" {
+    let lit: Vec<Lit> = []
+    picture(Game {}, false, mut lit)
+    assert !lit_at(lit, NET_X + 0.5, 100.0 - 1.0)
+    assert lit_at(lit, NET_X + 0.5, 100.0)
+    assert lit_at(lit, NET_X + 0.5, 103.0)
+    assert !lit_at(lit, NET_X + 0.5, 104.0)
+    assert !lit_at(lit, NET_X + 1.5, 100.0)
+}
+
+test "paddles show only while a game is on" {
+    let lit: Vec<Lit> = []
+    let g = Game {}
+    picture(g, true, mut lit)
+    assert !lit_at(lit, PADDLE_X[0] + 1.0, g.paddle[0] + 1.0)
+    g.start()
+    picture(g, true, mut lit)
+    assert lit_at(lit, PADDLE_X[0] + 1.0, g.paddle[0] + 1.0)
+}

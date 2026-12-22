@@ -1,0 +1,266 @@
+/// The machine bleeds. Every return wounds the side that made it, at the height of the ball, and a miss
+/// wounds it far worse. The nearer a side is to losing, the worse it all gets, until it no longer stops.
+/// Blood wells from the edge of the opening, breaks loose when it is heavy enough, and runs down the front.
+///
+/// Positions are inches on the front of the machine: `x` across, and `v` down from the top of the
+/// opening, over the bend and along the control panel. A drop of volume 1 is 0.125 inch in radius.
+namespace pong
+
+/// Where the front bends out over the panel, and where the panel ends.
+pub const BEND: f32 = 12.65
+pub const LIP: f32 = 17.65
+/// The slanted edges of the opening, from its top corners to its bottom ones.
+priv const EDGE_TOP: f32 = 8.25
+priv const EDGE_LEAN: f32 = 0.0776
+/// The plate's upper screws and lower ones, on either side, and how much room blood gives them.
+priv const SCREW_X: f32 = 7.34
+priv const SCREWS_V: [f32; 2] = [13.61, 16.65]
+priv const SCREW_R: f32 = 0.29
+/// The least a drop must hold to break loose, before the surface under it has its say.
+priv const HOLD: f32 = 0.52
+/// A drop this small has dried where it stood.
+priv const GONE: f32 = 0.04
+/// Volume left behind per inch, on clean paint and on a track already wet.
+priv const SMEAR_DRY: f32 = 0.105
+priv const SMEAR_WET: f32 = 0.022
+/// Seconds blood takes to dry. As in `native/tube.metal.inc`.
+priv const DRY_S: f32 = 42.0
+/// How near to losing a side starts to seep without being hit, and its pulse at match point, a second.
+priv const SEEPS_FROM: f32 = 0.4
+priv const PULSE_HZ: f32 = 1.25
+/// The harm of losing the match, and what is left of it after each beat once play is over.
+priv const LOST: f32 = 1.8
+priv const FADING: f32 = 0.93
+/// The cells of the map that remembers where the front is wet.
+priv const CELL: f32 = 0.10
+priv const COLS: u64 = 232
+priv const ROWS: u64 = 178
+
+/// One drop, and where it was a moment ago. Matches `Drop` in `native/stage.m`.
+@repr(C) @derive(Copy)
+pub struct Drop {
+    pub x: f32
+    pub v: f32
+    pub from_x: f32
+    pub from_v: f32
+    pub radius: f32
+    pub volume: f32
+    /// How far it drifts sideways for each inch it falls.
+    pub lean: f32 = 0.0
+    /// 1 while it is fed or running, then falling as it dries.
+    pub wet: f32 = 1.0
+}
+
+/// Blood still to come from one place on the edge.
+@derive(Copy)
+pub struct Wound {
+    pub side: u64
+    pub v: f32
+    pub left: f32
+}
+
+pub struct Wounds {
+    pub drops: Vec<Drop> = []
+    pub open: Vec<Wound> = []
+    pub count: u32 = 0
+    /// How near each side is to losing: 0 at love, 1 at match point, and more for the one that has lost.
+    pub harm: [f32; 2] = [0.0, 0.0]
+    pub seconds: f32 = 0.0
+    /// Seconds of healing left.
+    pub healing: f32 = 0.0
+    /// Seconds each cell stays wet.
+    priv wet: Vec<f32> = []
+}
+
+pub fn Wounds.new() -> Wounds { Wounds { wet: Vec.filled(COLS * ROWS, 0.0) } }
+
+/// How long the machine takes to heal: less than the wait for the first serve and its flight.
+priv const HEAL_S: f32 = 2.4
+
+/// Closes every wound for a new match. What has already run dries and wears away in moments.
+pub fn Wounds.heal(mut w: Wounds) {
+    w.drops.clear()
+    w.open.clear()
+    w.harm = [0.0, 0.0]
+    w.healing = HEAL_S
+    for cell in mut w.wet { cell = 0.0 }
+}
+
+/// How many times faster than life the blood on the machine is ageing.
+pub fn Wounds.age(w: Wounds) -> f32 { if w.healing > 0.0 { DRY_S * 12.0 / HEAL_S } else { 1.0 } }
+
+/// Finds what the last moment of play did to the machine. Faster balls cut deeper.
+pub fn Wounds.suffer(mut w: Wounds, before: Game, now: Game) {
+    if before.phase is .Attract && now.phase is .Playing { w.heal() }
+    let v = height(before.ball_y + BALL * 0.5)
+    if now.phase is .Playing { for side in 0..2u64 { w.harm[side] = now.score[1 - side].to_f32() / (WIN_SCORE - 1).to_f32() } }
+    if now.hits > before.hits {
+        let side: u64 = if now.dir > 0.0 { 0 } else { 1 }
+        w.hit(side, v, (0.50 + 0.14 * (now.speed() - 2.0)) * (1.0 + 1.6 * w.harm[side]))
+        if w.harm[side] > 0.6 { w.spatter(side, v, 2) }
+    }
+    for side in 0..2u64 {
+        if now.score[side] > before.score[side] {
+            if now.score[side] == WIN_SCORE {
+                w.harm[side] = 0.0
+                w.harm[1 - side] = LOST
+            }
+            w.gush(1 - side, v)
+        }
+    }
+}
+
+/// How far down the edge scan line `y` is.
+priv fn height(y: f32) -> f32 { std.f32.clamp(2.05 + (y - TOP) * 0.0326, 1.6, 10.4) }
+
+/// Wounds `side` at height `v`, near enough.
+pub fn Wounds.hit(mut w: Wounds, side: u64, v: f32, amount: f32) {
+    w.count += 1
+    let at = std.f32.clamp(v + 0.9 * (grain(w.count.to_f32() * 3.7, v * 2.0) - 0.5), 1.6, 10.6)
+    w.open.push(Wound { side, v: at, left: amount })
+}
+
+/// A miss lays the side open: one deep cut where the ball went by, smaller ones around it, and blood
+/// thrown out across the paint.
+pub fn Wounds.gush(mut w: Wounds, side: u64, v: f32) {
+    let worse = 1.0 + 1.5 * w.harm[side]
+    w.hit(side, v, 2.6 * worse)
+    for i in 1..=4u64 { w.hit(side, v + (i.to_f32() - 2.5) * 1.6, (0.3 + 0.7 * w.roll()) * worse) }
+    w.spatter(side, v, 5 + (18.0 * w.harm[side]).to_u64())
+}
+
+/// Throws `n` flecks out from the edge at height `v`, and a mist of specks with them. Most stay near, a
+/// few fly far, and the heaviest run. A speck too small to be a drop still leaves its mark.
+priv fn Wounds.spatter(mut w: Wounds, side: u64, v: f32, n: u64) {
+    for i in 0..n * 4 {
+        let (reach, up, size) = (w.roll(), w.roll(), w.roll())
+        let far = 0.15 + 3.0 * reach * reach
+        let at = std.f32.clamp(v + (up - 0.62) * (0.7 + far * 1.3), 0.6, LIP - 0.5)
+        let x = std.f32.min(EDGE_TOP - EDGE_LEAN * at + far, 11.3)
+        let r = if i < n { 0.030 + 0.095 * size * size * size } else { 0.013 + 0.017 * size }
+        let volume = (r / 0.125) * (r / 0.125) * (r / 0.125)
+        let out = if side == 0 { -x } else { x }
+        // It lands stretched, with its tail pointing the way it flew.
+        let stretch = w.roll()
+        let trail = r * 4.5 * stretch * stretch * (0.4 + reach)
+        let from_x = out * (1.0 + trail / x)
+        w.drops.push(Drop { x: out, v: at, from_x, from_v: at + (at - v) / far * trail, radius: r, volume, wet: 0.86 })
+    }
+}
+
+/// The next number from the dice, 0 to 1.
+priv fn Wounds.roll(mut w: Wounds) -> f32 {
+    w.count += 1
+    speck((w.count % 4093).to_f32(), (w.count / 4093).to_f32() + 7.0)
+}
+
+/// Smooth noise, 0 to 1, fixed to the paint: every drop that crosses a spot feels the same bump.
+priv fn grain(x: f32, y: f32) -> f32 {
+    let (cx, cy) = (std.f32.floor(x), std.f32.floor(y))
+    let (fx, fy) = (std.f32.smoothstep(0.0, 1.0, x - cx), std.f32.smoothstep(0.0, 1.0, y - cy))
+    let top = std.f32.lerp(speck(cx, cy), speck(cx + 1.0, cy), fx)
+    let bottom = std.f32.lerp(speck(cx, cy + 1.0), speck(cx + 1.0, cy + 1.0), fx)
+    std.f32.lerp(top, bottom, fy)
+}
+
+priv fn speck(x: f32, y: f32) -> f32 {
+    let n = ((x + 512.0).to_u32()).wrapping_mul(1664525) ^ ((y + 512.0).to_u32()).wrapping_mul(22695477)
+    let m = (n ^ (n >> 15)).wrapping_mul(2246822519)
+    ((m ^ (m >> 13)) % 4096).to_f32() / 4095.0
+}
+
+priv fn radius(volume: f32) -> f32 { 0.125 * std.f32.cbrt(volume) }
+
+priv fn cell(x: f32, v: f32) -> u64 {
+    let col = std.f32.clamp((x + 11.6) / CELL, 0.0, (COLS - 1).to_f32()).to_u64()
+    let row = std.f32.clamp(v / CELL, 0.0, (ROWS - 1).to_f32()).to_u64()
+    row * COLS + col
+}
+
+/// Moves the blood on by `seconds`.
+pub fn Wounds.flow(mut w: Wounds, seconds: f32) {
+    if seconds <= 0.0 { return }
+    w.healing -= seconds
+    for cell in mut w.wet { cell = std.f32.max(cell - seconds, 0.0) }
+
+    // A side that is losing seeps on its own, and at match point it pumps.
+    let beat = std.f32.floor(w.seconds * PULSE_HZ)
+    w.seconds += seconds
+    if std.f32.floor(w.seconds * PULSE_HZ) > beat {
+        for side in 0..2u64 {
+            let bad = (w.harm[side] - SEEPS_FROM) / (1.0 - SEEPS_FROM)
+            if bad > 0.0 {
+                let v = 1.6 + 9.0 * w.roll()
+                w.hit(side, v, 0.9 * bad + if w.harm[side] >= 1.0 { 0.8 } else { 0.0 })
+            }
+            // Play sets this again at once, so it only fades when a match is over.
+            w.harm[side] *= FADING
+        }
+    }
+
+    // Blood wells up slowly and gathers in a bead at the edge.
+    for cut in mut w.open {
+        let out = std.f32.min(cut.left, seconds * (0.35 + 0.9 * cut.left))
+        cut.left -= out
+        let edge = EDGE_TOP - EDGE_LEAN * cut.v - 0.02
+        let x = if cut.side == 0 { -edge } else { edge }
+        let bead = w.drops.find_index { d => std.f32.hypot(d.x - x, d.v - cut.v) < 0.12 }
+        if bead is .Some(at) {
+            w.drops[at].volume += out
+            w.drops[at].wet = 1.0
+        } else {
+            w.drops.push(Drop { x, v: cut.v, from_x: x, from_v: cut.v, radius: 0.0, volume: GONE + out })
+        }
+    }
+    w.open.retain { cut => cut.left > 0.0 }
+
+    for d in mut w.drops {
+        d.from_x = d.x
+        d.from_v = d.v
+        let track = w.wet[cell(d.x, d.v + d.radius)] > 0.0
+        // Paint holds a drop unevenly, so it stops and starts; a wet track hardly holds it at all.
+        let hold = HOLD * (0.55 + 0.9 * grain(d.x * 2.3 + 40.0, d.v * 3.1)) * if track { 0.35 } else { 1.0 }
+        let steep: f32 = if d.v < BEND { 1.0 } else { 0.55 }
+        let speed = std.f32.min(7.5 * std.f32.max(d.volume - hold, 0.0) * steep, 9.0)
+        if speed > 0.0 {
+            let far = speed * seconds
+            let tilt = (grain(d.x * 1.1 + 9.0, d.v * 0.7) - 0.5) * 0.36 + (grain(d.x * 3.0, d.v * 2.2 + 70.0) - 0.5) * 0.34
+            d.lean += (tilt - d.lean) * std.f32.min(far / 0.22, 1.0)
+            d.v += far
+            d.x = std.f32.clamp(d.x + d.lean * far, -11.4, 11.4)
+            // It parts around a screw head.
+            for v in SCREWS_V {
+                let side = std.f32.signum(d.x)
+                let (dx, dv) = (d.x - side * SCREW_X, d.v - v)
+                let (away, room) = (std.f32.hypot(dx, dv), SCREW_R + d.radius * 0.7)
+                if away < room {
+                    let turn = if dx.abs() < 0.02 { 0.02 * side } else { dx }
+                    d.x = side * SCREW_X + std.f32.signum(turn) * std.f32.sqrt(std.f32.max(room * room - dv * dv, 0.0))
+                    d.lean = 0.0
+                }
+            }
+            d.wet = 1.0
+            d.volume -= far * if track { SMEAR_WET } else { SMEAR_DRY } * std.f32.max(d.radius / 0.125, 0.4)
+            w.wet[cell(d.x, d.v)] = 38.0
+        }
+        // What stays put dries.
+        if speed <= 0.0 { d.wet -= seconds / DRY_S }
+        d.volume *= std.f32.exp(-seconds / if speed > 0.0 { 400.0 } else { 34.0 })
+        d.radius = radius(std.f32.max(d.volume, 0.0))
+    }
+
+    // Drops that touch become one, where the lower of them hangs.
+    for i in 0..w.drops.len() {
+        for j in 0..w.drops.len() {
+            let (a, b) = (w.drops[i], w.drops[j])
+            if i != j && a.volume > 0.0 && b.volume > 0.0 && a.v >= b.v
+                && std.f32.hypot(a.x - b.x, a.v - b.v) < (a.radius + b.radius) * 0.8 {
+                w.drops[i].volume += b.volume
+                w.drops[i].radius = radius(w.drops[i].volume)
+                w.drops[i].wet = std.f32.max(a.wet, b.wet)
+                w.drops[j].volume = 0.0
+            }
+        }
+    }
+    w.drops.retain { d => d.volume > GONE && d.v < LIP }
+}

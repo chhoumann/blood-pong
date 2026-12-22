@@ -1,0 +1,55 @@
+/// The video signal: every box the beam lights, in the board's clocks and lines.
+namespace pong
+
+/// One lit box: x0 to x1 in clocks, y0 to y1 in lines, at `level` of full white.
+@repr(C) @derive(Copy)
+pub struct Lit {
+    pub x0: f32
+    pub x1: f32
+    pub y0: f32
+    pub y1: f32
+    pub level: f32 = 1.0
+}
+
+/// The score passes through a 1.2K resistor on its way to the picture and comes out dimmer.
+priv const SCORE_LEVEL: f32 = 0.55
+/// Left edge of each player's tens and units digits.
+priv const TENS_X: [f32; 2] = [144.0, 336.0]
+priv const UNITS_X: [f32; 2] = [176.0, 368.0]
+priv const SCORE_Y: f32 = 32.0
+/// Segments a to g, one bit each, as the 7448 decoder draws them: its 6 has no top bar and its 9 no
+/// bottom bar.
+priv const DIGITS: [u8; 10] = [0x3Fu8, 0x06u8, 0x5Bu8, 0x4Fu8, 0x66u8, 0x6Du8, 0x7Cu8, 0x07u8, 0x7Fu8, 0x67u8]
+/// Where segments a to g sit in a digit: x0, x1, y0, y1.
+priv const SEGMENTS: [[f32; 4]; 7] = [
+    [0.0, 16.0, 0.0, 4.0], [12.0, 16.0, 0.0, 16.0], [12.0, 16.0, 16.0, 32.0], [0.0, 16.0, 28.0, 32.0],
+    [0.0, 4.0, 16.0, 32.0], [0.0, 4.0, 0.0, 16.0], [0.0, 16.0, 12.0, 16.0],
+]
+
+priv fn digit(mut out: Vec<Lit>, n: u32, x: f32) {
+    for i in 0..7u64 {
+        if (DIGITS[n.to_u64()] >> i.to_u8()) & 1 == 1 {
+            let s = SEGMENTS[i]
+            out.push(Lit { x0: x + s[0], x1: x + s[1], y0: SCORE_Y + s[2], y1: SCORE_Y + s[3], level: SCORE_LEVEL })
+        }
+    }
+}
+
+/// Fills `out` with the picture for `g`, with or without the ball.
+pub fn picture(g: Game, ball: bool, mut out: Vec<Lit>) {
+    out.clear()
+    for side in 0..2u64 {
+        if g.score[side] >= 10 { digit(mut out, 1, TENS_X[side]) }
+        digit(mut out, g.score[side] % 10, UNITS_X[side])
+        if !(g.phase is .Attract) {
+            let x = PADDLE_X[side]
+            out.push(Lit { x0: x, x1: x + PADDLE_W, y0: g.paddle[side], y1: g.paddle[side] + PADDLE_H })
+        }
+    }
+    if ball && g.ball_shown() { out.push(Lit { x0: g.ball_x, x1: g.ball_x + BALL, y0: g.ball_y, y1: g.ball_y + BALL }) }
+    // The net: one clock wide, four lines on and four off.
+    for i in 0..31u64 {
+        let y = 20.0 + i.to_f32() * 8.0
+        out.push(Lit { x0: NET_X, x1: NET_X + 1.0, y0: y, y1: std.f32.min(y + 4.0, BOTTOM) })
+    }
+}

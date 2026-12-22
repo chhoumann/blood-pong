@@ -1,0 +1,30 @@
+namespace pong
+
+priv fn loudest(s: Vec<f32>, from: f32, to: f32) -> f32 {
+    let most: f32 = 0.0
+    for i in (from * SAMPLE_RATE).to_u64()..(to * SAMPLE_RATE).to_u64() { most = std.f32.max(most, s[i].abs()) }
+    most
+}
+
+test "a held point sounds the board's 246 Hz" {
+    let s = render(.Point)
+    let rises: u32 = 0
+    // Tenth of a second, well inside the gate. The square's fundamental crosses zero once a cycle.
+    let smooth: f32 = 0.0
+    let was: f32 = 0.0
+    for i in 4800..9600u64 {
+        smooth += (s[i] - smooth) * 0.03
+        if was <= 0.0 && smooth > 0.0 { rises += 1 }
+        was = smooth
+    }
+    assert rises == 24 || rises == 25
+}
+
+test "bounces are blips, a point is held, and all of them end in silence" {
+    let (blip, held) = (render(.Paddle), render(.Point))
+    assert loudest(blip, 0.0, 0.02) > 0.2
+    assert loudest(blip, 0.08, 0.3) < 0.03
+    assert loudest(held, 0.2, 0.24) > 0.2
+    assert held[held.len() - 1].abs() < 0.0001
+    assert loudest(held, 0.0, 0.5) < 1.0
+}

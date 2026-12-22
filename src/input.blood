@@ -1,0 +1,102 @@
+/// Who is turning each knob, and how.
+namespace pong
+
+/// The machine plays any knob nobody has touched since the game began.
+@derive(Copy, Eq, Show) pub enum Hand { Machine, Keys, Mouse }
+
+@derive(Copy)
+pub struct Hands {
+    pub hand: [Hand; 2] = [.Machine, .Machine]
+    pub up: [bool; 2] = [false, false]
+    pub down: [bool; 2] = [false, false]
+    /// How fast the keys are turning each knob, in lines a second.
+    pub rate: [f32; 2] = [0.0, 0.0]
+    /// The scan line under the pointer.
+    pub pointer: f32 = 139.0
+    /// Pointer travel, in points, not yet enough to count as a hand on a knob.
+    pub nudge: f32 = 0.0
+    pub at: [f32; 2] = [0.0, 0.0]
+}
+
+/// Top speed of a knob on the keys, and how quickly it gets there: a tap nudges, a hold sweeps.
+priv const KEY_RATE: f32 = 330.0
+priv const KEY_PUSH: f32 = 2600.0
+/// Points the pointer must travel to take a knob, so that a bumped desk does not.
+priv const CLAIM: f32 = 24.0
+
+/// W and S turn knob 1, the arrow keys knob 2, and the mouse whichever one a player already holds.
+/// Space or a click serves, pauses and resumes. Leaving the window pauses.
+pub fn Hands.on_event(mut h: Hands, mut g: Game, e: ui.engine.HostEvent, view: [f32; 4], points: f32) {
+    match e.kind {
+        ui.engine.EV_KEY => {
+            let key = ui.engine.mac_key(e.a)
+            if key is .Space && (e.mods & ui.engine.MOD_REPEAT) == 0 { h.serve(mut g) }
+            if !ui.engine.mac_mods(e.mods).cmd { h.key(key, true) }
+        }
+        ui.engine.EV_TEXT => h.key(ui.engine.mac_key(e.b), true)
+        ui.engine.EV_KEY_UP => h.key(ui.engine.mac_key(e.a), false)
+        ui.engine.EV_DOWN => h.serve(mut g)
+        ui.engine.EV_MOVE => h.move_to([e.a.to_f32() / 16.0, e.b.to_f32() / 16.0], view, points)
+        ui.engine.EV_BLUR => {
+            h.up = [false, false]
+            h.down = [false, false]
+            if g.phase is .Playing { g.phase = .Paused }
+        }
+        _ => ()
+    }
+}
+
+priv fn Hands.serve(mut h: Hands, mut g: Game) {
+    match g.phase {
+        .Attract => {
+            h.hand = [.Machine, .Machine]
+            h.nudge = 0.0
+            g.start()
+        }
+        .Playing => g.phase = .Paused
+        .Paused => g.phase = .Playing
+    }
+}
+
+priv fn Hands.key(mut h: Hands, key: ui.KeyIn, held: bool) {
+    let (knob, up): (u64, bool) = match key {
+        .Char { ch: 'w' } | .Char { ch: 'W' } => (0, true)
+        .Char { ch: 's' } | .Char { ch: 'S' } => (0, false)
+        .Up => (1, true)
+        .Down => (1, false)
+        _ => return
+    }
+    if up { h.up[knob] = held } else { h.down[knob] = held }
+    if held { h.hand[knob] = .Keys }
+}
+
+priv fn Hands.move_to(mut h: Hands, to: [f32; 2], view: [f32; 4], points: f32) {
+    h.nudge += std.f32.min(std.f32.hypot(to[0] - h.at[0], to[1] - h.at[1]), CLAIM * 0.5)
+    h.at = to
+    h.pointer = line_at(view[1] + view[3] * (1.0 - to[1] / points))
+    if h.hand[0] is .Mouse || h.hand[1] is .Mouse || h.nudge < CLAIM { return }
+    h.nudge = 0.0
+    if h.hand[0] is .Machine && h.hand[1] is .Keys { h.hand[1] = .Mouse } else { h.hand[0] = .Mouse }
+}
+
+/// Turns the knobs for `seconds`.
+pub fn Hands.turn(mut h: Hands, mut g: Game, mut machines: [Machine; 2], seconds: f32) {
+    if !(g.phase is .Playing) { return }
+    for i in 0..2u64 {
+        let top = g.paddle[i]
+        g.paddle[i] = paddle_clamp(match h.hand[i] {
+            .Machine => machines[i].turn(g, i, seconds)
+            .Mouse => {
+                // The knob's own capacitor smooths the last few milliseconds of travel.
+                let want = h.pointer - PADDLE_H * 0.5
+                want + (top - want) * std.f32.exp(-seconds / 0.012)
+            }
+            .Keys => {
+                let want = if h.up[i] == h.down[i] { 0.0 } else if h.up[i] { -KEY_RATE } else { KEY_RATE }
+                let push = if want == 0.0 { KEY_PUSH * 3.0 } else { KEY_PUSH } * seconds
+                h.rate[i] += std.f32.clamp(want - h.rate[i], -push, push)
+                top + h.rate[i] * seconds
+            }
+        })
+    }
+}

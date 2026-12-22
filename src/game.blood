@@ -1,0 +1,128 @@
+/// The 1972 board, rule for rule. Positions are the board's own counters: x in clocks along a scan
+/// line (visible from 80), y in scan lines (visible from 16), and speeds are per field.
+namespace pong
+
+pub const FIELD_HZ: f32 = 60.05
+pub const NET_X: f32 = 256.0
+pub const LEFT_EDGE: f32 = 80.0
+pub const RIGHT_EDGE: f32 = 455.0
+pub const TOP: f32 = 16.0
+pub const BOTTOM: f32 = 262.0
+pub const BALL: f32 = 4.0
+pub const PADDLE_W: f32 = 4.0
+pub const PADDLE_H: f32 = 16.0
+/// Each paddle's left side, clocks 128 and 384.
+pub const PADDLE_X: [f32; 2] = [128.0, 384.0]
+/// The knobs never reached the edges of the picture. Alcorn kept the gap: it is what ends a rally
+/// between two good players.
+pub const GAP: f32 = 8.0
+pub const WIN_SCORE: u32 = 11
+priv const SERVE_S: f32 = 1.7
+/// Eighths of a paddle, top to bottom, and the lines per field each one sends the ball.
+priv const RETURNS: [f32; 8] = [-3.0, -2.0, -1.0, 0.0, 0.0, 1.0, 2.0, 3.0]
+/// The longest slice of play worked out at once: the ball moves at most one clock.
+priv const SLICE: f32 = 0.25
+/// A stall slows the game instead of skipping the ball past a player.
+priv const MAX_FRAME_S: f32 = 0.05
+
+@derive(Copy, Eq, Show) pub enum Phase { Attract, Playing, Paused }
+
+/// What the speaker plays: 491 Hz off a paddle, 246 Hz off a wall, 246 Hz held for a point.
+@derive(Copy, Eq, Show) pub enum Cue { Paddle, Wall, Point }
+
+@derive(Copy)
+pub struct Game {
+    pub phase: Phase = .Attract
+    pub ball_x: f32 = 180.0
+    pub ball_y: f32 = 90.0
+    /// 1 to the right, -1 to the left.
+    pub dir: f32 = 1.0
+    pub vel_y: f32 = 3.0
+    /// Returns this rally: the ball speeds up at the fourth and the twelfth.
+    pub hits: u32 = 0
+    /// Seconds until the ball shows at the net. It keeps rising and falling unseen, so nobody knows
+    /// where it will appear.
+    pub serve_in: f32 = 0.0
+    /// Each paddle's top line.
+    pub paddle: [f32; 2] = [131.0, 131.0]
+    pub score: [u32; 2] = [0, 0]
+    pub cue: Option<Cue> = .None
+}
+
+pub fn Game.start(mut g: Game) {
+    g.phase = .Playing
+    g.score = [0, 0]
+    g.hits = 0
+    g.serve_in = SERVE_S
+}
+
+/// Clocks per field.
+pub fn Game.speed(g: Game) -> f32 { if g.hits < 4 { 2.0 } else if g.hits < 12 { 3.0 } else { 4.0 } }
+
+pub fn Game.ball_shown(g: Game) -> bool { g.phase is .Attract || g.serve_in <= 0.0 }
+
+pub fn paddle_clamp(top: f32) -> f32 { std.f32.clamp(top, TOP + GAP, BOTTOM - GAP - PADDLE_H) }
+
+/// Runs `seconds` of play.
+pub fn Game.advance(mut g: Game, seconds: f32) {
+    if g.phase is .Paused { return }
+    let fields = std.f32.min(seconds, MAX_FRAME_S) * FIELD_HZ
+    while fields > 0.0 {
+        let slice = std.f32.min(fields, SLICE)
+        g.step(slice)
+        fields -= slice
+    }
+}
+
+priv fn Game.step(mut g: Game, fields: f32) {
+    g.ball_y += g.vel_y * fields
+    let bounced = g.ball_y < TOP || g.ball_y > BOTTOM - BALL
+    if g.ball_y < TOP {
+        g.ball_y = 2.0 * TOP - g.ball_y
+        g.vel_y = g.vel_y.abs()
+    } else if g.ball_y > BOTTOM - BALL {
+        g.ball_y = 2.0 * (BOTTOM - BALL) - g.ball_y
+        g.vel_y = -g.vel_y.abs()
+    }
+
+    if g.phase is .Attract {
+        g.ball_x += g.dir * 2.0 * fields
+        if g.ball_x < LEFT_EDGE { g.dir = 1.0 } else if g.ball_x > RIGHT_EDGE - BALL { g.dir = -1.0 }
+        return
+    }
+    if g.serve_in > 0.0 {
+        g.serve_in -= fields / FIELD_HZ
+        g.ball_x = NET_X + 1.0
+        return
+    }
+    if bounced { g.cue = .Some(.Wall) }
+
+    g.ball_x += g.dir * g.speed() * fields
+    let side = if g.ball_x < NET_X { 0u64 } else { 1u64 }
+    let x = PADDLE_X[side]
+    let y = g.paddle[side]
+    let away: f32 = if side == 0 { 1.0 } else { -1.0 }
+    if g.ball_x < x + PADDLE_W && g.ball_x + BALL > x && g.ball_y < y + PADDLE_H && g.ball_y + BALL > y && g.dir != away {
+        let eighth = std.f32.clamp((g.ball_y + BALL * 0.5 - y) * 8.0 / PADDLE_H, 0.0, 7.0)
+        g.dir = away
+        g.vel_y = RETURNS[eighth.to_u64()]
+        g.hits += 1
+        g.cue = .Some(.Paddle)
+    }
+
+    if g.ball_x + BALL < LEFT_EDGE { g.point(1) } else if g.ball_x > RIGHT_EDGE { g.point(0) }
+}
+
+/// `side` scores. The next serve goes to the player who missed, at the slowest speed.
+priv fn Game.point(mut g: Game, side: u64) {
+    g.score[side] += 1
+    g.hits = 0
+    g.serve_in = SERVE_S
+    if g.score[side] == WIN_SCORE {
+        // The board mutes itself as the game ends: the last point is silent.
+        g.phase = .Attract
+        g.vel_y = if g.vel_y < 0.0 { -3.0 } else { 3.0 }
+    } else {
+        g.cue = .Some(.Point)
+    }
+}

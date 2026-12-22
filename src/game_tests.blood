@@ -1,0 +1,103 @@
+namespace pong
+
+priv const FIELD: f32 = 1.0 / FIELD_HZ
+
+priv fn fields(mut g: Game, n: u64) { for _i in 0..n { g.advance(FIELD) } }
+
+/// A rally with the ball at `x`, `y` and both paddles mid-picture.
+priv fn rally(x: f32, y: f32, dir: f32, vel_y: f32) -> Game {
+    Game { phase: .Playing, ball_x: x, ball_y: y, dir, vel_y }
+}
+
+priv fn near(a: f32, b: f32) -> bool { (a - b).abs() < 0.01 }
+
+test "the ball bounces unattended until a game starts, and nobody scores" {
+    let g = Game {}
+    fields(mut g, 2000)
+    assert g.phase == .Attract
+    assert g.score == [0, 0]
+    assert g.cue is .None
+    assert g.ball_x >= LEFT_EDGE - 1.0 && g.ball_x <= RIGHT_EDGE
+}
+
+test "a serve waits 1.7 seconds and shows the ball just right of the net" {
+    let g = Game {}
+    g.start()
+    fields(mut g, 100)
+    assert !g.ball_shown()
+    fields(mut g, 3)
+    assert g.ball_shown()
+    assert (g.ball_x - NET_X).abs() < 6.0
+}
+
+test "each eighth of a paddle sends the ball its own way" {
+    let want: [f32; 8] = [-3.0, -2.0, -1.0, 0.0, 0.0, 1.0, 2.0, 3.0]
+    for i in 0..8u64 {
+        let g = rally(PADDLE_X[1] - BALL - 1.0, 0.0, 1.0, 0.0)
+        g.paddle = [100.0, 100.0]
+        g.ball_y = 100.0 + i.to_f32() * 2.0 + 1.0 - BALL * 0.5
+        fields(mut g, 1)
+        assert g.dir == -1.0
+        assert g.vel_y == want[i]
+        assert g.cue == .Some(.Paddle)
+    }
+}
+
+test "the ball speeds up at the fourth and the twelfth return" {
+    let g = rally(200.0, 100.0, 1.0, 0.0)
+    let speeds: Vec<f32> = []
+    for hits in [0u32, 3u32, 4u32, 11u32, 12u32, 40u32] {
+        g.hits = hits
+        speeds.push(g.speed())
+    }
+    assert speeds == [2.0, 2.0, 3.0, 3.0, 4.0, 4.0]
+}
+
+test "a paddle swung onto a passing ball still saves it" {
+    let g = rally(PADDLE_X[1] + 2.0, 60.0, 1.0, 0.0)
+    fields(mut g, 1)
+    assert g.dir == 1.0
+    g.ball_x = PADDLE_X[1] + 1.0
+    g.paddle = [131.0, 56.0]
+    fields(mut g, 1)
+    assert g.dir == -1.0
+}
+
+test "a miss scores for the other side and serves to whoever missed" {
+    let g = rally(LEFT_EDGE + 1.0, 40.0, -1.0, 0.0)
+    g.hits = 9
+    fields(mut g, 5)
+    assert g.score == [0, 1]
+    assert g.cue == .Some(.Point)
+    assert g.serve_in > 1.6
+    assert g.dir == -1.0
+    assert g.speed() == 2.0
+}
+
+test "the eleventh point ends the game in silence, score still up" {
+    let g = rally(RIGHT_EDGE - 1.0, 40.0, 1.0, 0.0)
+    g.score = [10, 7]
+    fields(mut g, 5)
+    assert g.phase == .Attract
+    assert g.score == [11, 7]
+    assert g.cue is .None
+}
+
+test "walls send the ball back at the angle it came" {
+    let g = rally(200.0, TOP + 1.0, 1.0, -3.0)
+    fields(mut g, 1)
+    assert g.vel_y == 3.0
+    assert near(g.ball_y, TOP + 2.0)
+    assert g.cue == .Some(.Wall)
+}
+
+test "a paddle never reaches the top or bottom of the picture" {
+    assert paddle_clamp(-500.0) == TOP + GAP
+    assert paddle_clamp(500.0) + PADDLE_H == BOTTOM - GAP
+}
+
+test "a stall slows play instead of losing the ball" {
+    let g = rally(200.0, 100.0, 1.0, 0.0)
+    g.advance(30.0)
+    assert g.ball_x < 210.0
+}

@@ -1,0 +1,84 @@
+namespace pong
+
+pub fn main() -> u8 { provide { ui.WindowHost, Stage, Speaker } { play() } }
+
+priv const TITLE: str = "Pong"
+priv const OPEN_W: f32 = 1240.0
+priv const OPEN_H: f32 = 972.0
+
+/// Runs the window until it closes: 0 on a clean exit, 2 if the machine could not start.
+priv fn play() -> u8 needs { ui.WindowHost, Stage, Speaker } {
+    let sh = ui.Window.open(OPEN_W, OPEN_H, TITLE, .Dark, .Standard { min_w_pt: OPEN_W * 0.4, min_h_pt: OPEN_H * 0.4 })
+    if !sh.is_open() || !claim(mut sh) || Stage.open() == 0 { return 2 }
+    defer sh.close()
+    defer Stage.pointer(1)
+    if sh.window_display() is .Some(display) {
+        let room = display.visible_rect().h - 24.0
+        if room < OPEN_H { sh.set_logical_size((OPEN_W * room / OPEN_H).to_u32(), room.to_u32()) }
+    }
+    if Speaker.open() == 1 {
+        for cue in [Cue.Paddle, Cue.Wall, Cue.Point] { let _ = Speaker.load(cue.slot(), render(cue).view_of()) }
+    }
+
+    let w = ui.Scene.open<()>(8, OPEN_W, OPEN_H)
+    let g = Game {}
+    let hands = Hands {}
+    let machines = [Machine { seed: 7 }, Machine { seed: 1972 }]
+    let set = Set {}
+    let wounds = Wounds.new()
+    // The game as the wounds last saw it, so that they also notice a match starting.
+    let before = g
+    let lit: Vec<Lit> = []
+    let events = std.buf.filled<ui.engine.HostEvent>(32, ui.engine.HostEvent { kind: 0, mods: 0, a: 0, b: 0, t_ns: 0 })
+    let shown: Option<Phase> = .None
+    let blinked = false
+    let resized = true
+    loop {
+        let playing = !(g.phase is .Paused)
+        // One picture for each refresh of the display, and none between: extra ones only queue up.
+        let now = if playing { w.now_ns } else { ui.WindowHost.now_ns() }
+        let ticked = now != set.last_ns
+        let dt = set.tick(now)
+        hands.turn(mut g, mut machines, dt)
+        g.advance(dt)
+        if playing { wounds.flow(std.f32.min(dt, MAX_FRAME_S)) }
+        wounds.suffer(before, g)
+        before = g
+        if g.cue is .Some(cue) {
+            let _ = Speaker.play(cue.slot())
+            g.cue = .None
+        }
+        // A paused ball blinks, and nothing else needs drawing.
+        let blink = !playing && std.f32.fract(set.seconds) > 0.5
+        let px = sh.pixel_size()
+        let size = [px.w.to_f32(), px.h.to_f32()]
+        let changed = shown != .Some(g.phase)
+        if (playing && ticked) || changed || blink != blinked || resized {
+            if changed {
+                let _ = ui.WindowHost.set_title(sh.host_handle(), std.bytes.of_str(if playing { TITLE } else { "Pong (paused)" }).view_of())
+            }
+            shown = .Some(g.phase)
+            blinked = blink
+            resized = false
+            picture(g, !blink, mut lit)
+            let look = [Look { age: wounds.age(), ..set.look(g, size) }]
+            let _ = Stage.draw(sh.host_handle(), look, lit.view_of(), wounds.drops.view_of())
+            w.invalidate()
+        }
+        let kind = w.step_host_with(g, mut sh, draw)
+        if !(kind is .Idle) || sh.has_pending_submit() { let _ = sh.present(mut w, kind, playing) }
+
+        let n = {
+            let into = std.buf.slice_mut<ui.engine.HostEvent>(mut events, 0, 32)
+            sh.poll_window(16, mut into, mut w, ui.OutlineText {})
+        }
+        let scale = if sh.window_display() is .Some(display) { display.scale } else { 2.0 }
+        for i in 0..n {
+            let e = events.get(i)
+            if e.kind == ui.engine.EV_RESIZE { resized = true }
+            hands.on_event(mut g, e, frame(size[0], size[1]), size[1] / scale)
+            if !sh.route_event_with(e, mut w, mut g, draw, { _, move _, move cmds => cmds }) { return 0 }
+        }
+        let _ = Stage.pointer(if g.phase is .Playing && (hands.hand[0] is .Mouse || hands.hand[1] is .Mouse) { 0 } else { 1 })
+    }
+}
