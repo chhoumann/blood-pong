@@ -46,3 +46,7 @@ blood check && blood lint src
 plates/bake.sh          # after changing the machine or its lighting: about ten minutes
 uv run launch/cut.py    # the video, into /tmp/pong-launch: about a minute, needs ffmpeg
 ```
+
+## License
+
+[MIT](LICENSE)
