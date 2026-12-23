@@ -50,3 +50,5 @@ uv run launch/cut.py    # the video, into /tmp/pong-launch: about a minute, need
 ## License
 
 [MIT](LICENSE)
+
+An unofficial tribute, not affiliated with or endorsed by Atari. Pong is a trademark of Atari.
